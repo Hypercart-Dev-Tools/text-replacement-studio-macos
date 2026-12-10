@@ -48,6 +48,7 @@ struct CanonicalReplacementCodecTests {
         #expect(decoded[0].enabled == true)
         #expect(decoded[0].groupName == nil)
         #expect(decoded[0].notes == nil)
+        #expect(decoded[0].sourceTimestamps == nil)
     }
 
     @Test func decodeMapsGroupOntoGroupName() throws {
@@ -66,5 +67,105 @@ struct CanonicalReplacementCodecTests {
         let decoded = try codec.decode(json)
         #expect(decoded.count == 2)              // both decode; ids are freshly minted
         #expect(decoded[0].id != decoded[1].id)
+    }
+
+    @Test func decodeParsesOptionalISO8601TimestampsAndProvenance() throws {
+        let json = """
+        {
+          "schema": "keyboard-replacements.v1",
+          "items": [
+            {
+              "shortcut": "ck",
+              "phrase": "CloudKit synced",
+              "created_at": "2025-01-15T12:00:00.250Z",
+              "updated_at": "2026-06-01T08:30:00Z",
+              "timestamp_source": "cloudkit"
+            },
+            {
+              "shortcut": "loc",
+              "phrase": "Local unsynced",
+              "created_at": null,
+              "updated_at": "2026-12-09T21:15:00Z",
+              "timestamp_source": "local"
+            },
+            {
+              "shortcut": "legacy",
+              "phrase": "No timestamps"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try codec.decode(json)
+        #expect(decoded.count == 3)
+
+        let ck = decoded[0]
+        let ckSource = try #require(ck.sourceTimestamps)
+        #expect(ckSource.source == .cloudKit)
+        #expect(ckSource.createdAt == Date(timeIntervalSince1970: 1736942400.25))
+        #expect(ckSource.updatedAt == Date(timeIntervalSince1970: 1780302600))
+        #expect(ck.createdAt == ckSource.createdAt)
+        #expect(ck.updatedAt == ckSource.updatedAt)
+
+        let loc = decoded[1]
+        let locSource = try #require(loc.sourceTimestamps)
+        #expect(locSource.source == .local)
+        #expect(locSource.createdAt == nil)
+        #expect(locSource.updatedAt == Date(timeIntervalSince1970: 1796850900))
+        #expect(loc.createdAt == locSource.updatedAt)
+        #expect(loc.updatedAt == locSource.updatedAt)
+
+        #expect(decoded[2].sourceTimestamps == nil)
+    }
+
+    @Test func encodeOmitsSourceTimestampFields() throws {
+        let row = Replacement(
+            shortcut: "ck",
+            phrase: "CloudKit synced",
+            sourceTimestamps: ReplacementSourceTimestamps(
+                createdAt: Date(timeIntervalSince1970: 1736942400),
+                updatedAt: Date(timeIntervalSince1970: 1780302600),
+                source: .cloudKit
+            )
+        )
+        let data = try codec.encode([row])
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let items = try #require(json["items"] as? [[String: Any]])
+        let item = try #require(items.first)
+        #expect(item["created_at"] == nil)
+        #expect(item["updated_at"] == nil)
+        #expect(item["timestamp_source"] == nil)
+    }
+
+    @Test func decodeHandlesMissingOrUnrecognizedTimestampSourceSafely() throws {
+        let json = """
+        {
+          "items": [
+            {
+              "shortcut": "inferred-ck",
+              "phrase": "Has created_at, no source",
+              "created_at": "2025-01-15T12:00:00Z",
+              "updated_at": "2026-06-01T08:30:00Z"
+            },
+            {
+              "shortcut": "inferred-local",
+              "phrase": "Only updated_at, no source",
+              "updated_at": "2026-12-09T21:15:00Z"
+            },
+            {
+              "shortcut": "unknown-source",
+              "phrase": "Unrecognized source string",
+              "created_at": "2025-01-15T12:00:00Z",
+              "updated_at": "2026-06-01T08:30:00Z",
+              "timestamp_source": "future-v2"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try codec.decode(json)
+        #expect(decoded[0].sourceTimestamps?.source == .cloudKit)
+        #expect(decoded[1].sourceTimestamps?.source == .local)
+        #expect(decoded[2].sourceTimestamps?.source == .local)
     }
 }

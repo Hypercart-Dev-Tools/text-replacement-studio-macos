@@ -4,6 +4,7 @@
 
 ## In Progress
 
+- **GH-3 — Read synced CloudKit timestamps from macOS TextReplacements.db** (2026-12-10) - Extract RecordCtime/RecordMtime (ZTIMESTAMP fallback) for Recently Changed and date sorts. Issue [#3](https://github.com/Hypercart-Dev-Tools/text-replacement-studio-macos/issues/3). -> [PROJECT/2-WORKING/GH-3-SQLITE-TIMESTAMPS.md](PROJECT/2-WORKING/GH-3-SQLITE-TIMESTAMPS.md)
 - Claude Code CRUD for Text Replacement Studio (skill-first): Phase 0 skill file shipped at `.claude/skills/text-replacements/SKILL.md`; QA gate and active-doc cleanup remain in the canonical plan. [PROJECT/2-WORKING/MCP-CRUD-BRIDGE.md](PROJECT/2-WORKING/MCP-CRUD-BRIDGE.md)
 
 ### Queue / parked intake

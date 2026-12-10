@@ -1,17 +1,20 @@
 import Foundation
 
-/// Remembers per-replacement `createdAt` / `updatedAt` across launches.
+/// Remembers per-replacement `createdAt` / `updatedAt` across launches and reconciles them
+/// with synced CloudKit timestamps imported from Apple's `TextReplacements.db`.
 ///
-/// The canonical `keyboard-replacements.v1` JSON the Python bridge speaks carries no
-/// timestamps, so a plain import re-stamps the whole library as brand new every launch and
-/// the "Recently Changed" filter reads zero. This sidecar keeps the clock next to the app
-/// instead of widening that wire contract.
+/// Primary timestamp authority comes from Apple's synced CloudKit `CKRecord` metadata
+/// (`ZREMOTERECORDINFO` `RecordCtime` / `RecordMtime`, falling back to local `ZTIMESTAMP`
+/// only when `ZREMOTERECORDINFO` is absent or unparseable). This sidecar bridges the gap
+/// for local edits awaiting CloudKit upload, legacy imports that carry no timestamps, and
+/// unsynced edits made outside the app (e.g. System Settings).
 ///
 /// Entries are keyed by normalized shortcut, not `Replacement.id`: the importer derives ids
 /// with `uuid5(shortcut, phrase)`, so a row's id changes the moment its phrase is edited —
 /// id is not a durable identity here. A stored content fingerprint separates "same row,
-/// untouched" from "same shortcut, edited behind our back" (in System Settings, say), so
-/// only the latter re-stamps `updatedAt`.
+/// untouched" from "same shortcut, edited behind our back", while provenance-separated
+/// watermarks (`lastCloudKitUpdatedAt`, `lastLocalUpdatedAt`) keep local edit clocks and
+/// fallback `ZTIMESTAMP`s from poisoning remote CloudKit change detection.
 public actor ReplacementTimestampStore {
     public static let schema = "keyboard-replacement-timestamps.v1"
 
@@ -21,6 +24,10 @@ public actor ReplacementTimestampStore {
         var fingerprint: String
         var createdAt: Date
         var updatedAt: Date
+        /// Highest CloudKit `RecordMtime`/`RecordCtime` observed for this shortcut.
+        var lastCloudKitUpdatedAt: Date?
+        /// Highest fallback local `ZTIMESTAMP` observed when `ZREMOTERECORDINFO` was absent.
+        var lastLocalUpdatedAt: Date?
     }
 
     private struct Payload: Codable {
@@ -47,21 +54,31 @@ public actor ReplacementTimestampStore {
 
     // MARK: - Reading the on-disk truth
 
-    /// Stamp freshly imported (or freshly applied) rows with the timestamps we remember, and
-    /// re-baseline the stored fingerprints against this known-good content.
+    /// Reconcile freshly imported (or freshly applied) rows against the sidecar, and
+    /// re-baseline stored fingerprints and provenance watermarks against this known-good truth.
     ///
-    /// A shortcut we've never seen is "added now" — except on the very first run, where the
-    /// user's existing macOS library is pre-existing history, not N rows changed today.
+    /// - When a row carries `sourceTimestamps` from Apple's DB:
+    ///   - Unknown shortcuts adopt the DB's real creation/modification dates immediately (even on
+    ///     first run, so recent cross-device edits surface right away while older ones stay quiet).
+    ///   - Known unchanged rows upgrade legacy `.distantPast` entries or first-time observations
+    ///     of a provenance (`priorWatermark == nil`) via `max(local, db)`; once a provenance
+    ///     watermark is already recorded, an unchanged row keeps its `entry.updatedAt` (while
+    ///     advancing its watermark) so bulk CloudKit re-uploads cannot flatten Date Modified or
+    ///     falsely flood Recently Changed.
+    ///   - Known changed rows adopt `dbUpdated` only when the matching provenance watermark itself
+    ///     advanced (`dbUpdated > priorWatermark`); otherwise they conservatively stamp `now` so
+    ///     unsynced local / System Settings edits are not hidden behind an unchanged CloudKit date.
+    /// - When a row carries no `sourceTimestamps` (legacy JSON or local Apply), existing sidecar
+    ///   behavior is preserved and stored provenance watermarks are retained untouched.
     /// Rebuilds the sidecar from scratch, which prunes shortcuts that no longer exist.
     @discardableResult
-    public func reconcile(_ imported: [Replacement]) -> [Replacement] {
+    public func reconcile(_ imported: [Replacement], now: Date = Date()) -> [Replacement] {
         // An empty read is far more likely a failed import than a truly empty library —
         // never let it erase the history we have.
         guard !imported.isEmpty else { return imported }
 
         let known = load()
         let firstRun = known.isEmpty
-        let now = Date()
 
         var next: [String: Entry] = [:]
         var stamped: [Replacement] = []
@@ -70,14 +87,78 @@ public actor ReplacementTimestampStore {
         for var replacement in imported {
             let key = Self.key(for: replacement.shortcut)
             let fingerprint = Self.fingerprint(replacement)
+            let src = replacement.sourceTimestamps
+            let dbCreated = src?.createdAt
+            let dbUpdated = src?.updatedAt ?? src?.createdAt
+            let sourceKind = src?.source
+
+            let nextCloudKitWatermark: Date?
+            let nextLocalWatermark: Date?
 
             if let entry = known[key] {
-                replacement.createdAt = entry.createdAt
-                replacement.updatedAt = entry.fingerprint == fingerprint ? entry.updatedAt : now
+                if let dbCreated {
+                    replacement.createdAt = entry.createdAt == .distantPast
+                        ? dbCreated
+                        : min(entry.createdAt, dbCreated)
+                } else if entry.createdAt == .distantPast, let dbUpdated {
+                    replacement.createdAt = dbUpdated
+                } else {
+                    replacement.createdAt = entry.createdAt
+                }
+
+                let priorWatermark: Date?
+                switch sourceKind {
+                case .cloudKit:
+                    priorWatermark = entry.lastCloudKitUpdatedAt
+                case .local:
+                    priorWatermark = entry.lastLocalUpdatedAt
+                case nil:
+                    priorWatermark = nil
+                }
+
+                if entry.fingerprint == fingerprint {
+                    if let dbUpdated, (entry.updatedAt == .distantPast || priorWatermark == nil) {
+                        replacement.updatedAt = max(entry.updatedAt, dbUpdated)
+                    } else {
+                        replacement.updatedAt = entry.updatedAt
+                    }
+                } else {
+                    if let dbUpdated, let priorWatermark, dbUpdated > priorWatermark {
+                        replacement.updatedAt = dbUpdated
+                    } else {
+                        replacement.updatedAt = now
+                    }
+                }
+
+                var ckWatermark = entry.lastCloudKitUpdatedAt
+                var localWatermark = entry.lastLocalUpdatedAt
+                if let dbUpdated {
+                    switch sourceKind {
+                    case .cloudKit:
+                        ckWatermark = ckWatermark.map { max($0, dbUpdated) } ?? dbUpdated
+                    case .local:
+                        localWatermark = localWatermark.map { max($0, dbUpdated) } ?? dbUpdated
+                    case nil:
+                        break
+                    }
+                }
+                nextCloudKitWatermark = ckWatermark
+                nextLocalWatermark = localWatermark
+            } else if let dbUpdated, let sourceKind {
+                replacement.createdAt = dbCreated ?? dbUpdated
+                replacement.updatedAt = dbUpdated
+                nextCloudKitWatermark = sourceKind == .cloudKit ? dbUpdated : nil
+                nextLocalWatermark = sourceKind == .local ? dbUpdated : nil
             } else {
                 replacement.createdAt = firstRun ? .distantPast : now
                 replacement.updatedAt = replacement.createdAt
+                nextCloudKitWatermark = nil
+                nextLocalWatermark = nil
             }
+
+            // Consumed — clear transient import provenance so in-memory rows never leak
+            // stale source timestamps back into a later Apply reconcile.
+            replacement.sourceTimestamps = nil
             stamped.append(replacement)
 
             guard !key.isEmpty else { continue }
@@ -85,7 +166,9 @@ public actor ReplacementTimestampStore {
                 shortcut: replacement.normalizedShortcut,
                 fingerprint: fingerprint,
                 createdAt: replacement.createdAt,
-                updatedAt: replacement.updatedAt
+                updatedAt: replacement.updatedAt,
+                lastCloudKitUpdatedAt: nextCloudKitWatermark,
+                lastLocalUpdatedAt: nextLocalWatermark
             )
         }
 
@@ -96,8 +179,9 @@ public actor ReplacementTimestampStore {
     // MARK: - Recording in-app edits
 
     /// Persist the edit clock for the current in-memory library. Leaves each entry's
-    /// fingerprint alone — that tracks the on-disk truth and only `reconcile` may move it,
-    /// so an edit the user never applies can't masquerade as an external change later.
+    /// fingerprint and source watermarks alone — those track the on-disk truth and only
+    /// `reconcile` may move them, so an edit the user never applies can't masquerade as
+    /// an external change later.
     /// Does not prune: an in-flight edit is no reason to forget a row's history.
     public func record(_ replacements: [Replacement]) {
         var entries = load()
@@ -117,7 +201,9 @@ public actor ReplacementTimestampStore {
                     shortcut: replacement.normalizedShortcut,
                     fingerprint: Self.fingerprint(replacement),
                     createdAt: replacement.createdAt,
-                    updatedAt: replacement.updatedAt
+                    updatedAt: replacement.updatedAt,
+                    lastCloudKitUpdatedAt: nil,
+                    lastLocalUpdatedAt: nil
                 )
             }
         }
