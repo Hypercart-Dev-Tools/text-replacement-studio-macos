@@ -25,7 +25,7 @@ non_goals:
 
 | What was just completed | What's next |
 |---|---|
-| Addressed Codex Plan QA Round 2 findings: separated CloudKit vs local-fallback watermarks (`timestamp_source` + `lastCloudKitUpdatedAt` / `lastLocalUpdatedAt`) so fallback `ZTIMESTAMP` never poisons later CloudKit observations, and narrowed Acceptance Check 4 honestly for `StudioModel` wiring vs core/E2E coverage. | Complete Codex Plan QA approval, implement Phase 1, run full Swift + Python test suites and disposable-DB smoke checks, run final Codex QA, open PR, run Fable 5.2 3rd QA pass, merge, and recompile. |
+| Codex Plan QA Round 3 Approved (`fa2b3da`). Implemented Phase 1 end-to-end (`native_to_json.py`, `Replacement.swift`, `CanonicalReplacementCodec.swift`, `ReplacementTimestampStore.swift`, `ReplacementSortOrder.swift`, `StudioModel.swift`), confirmed red control, verified 87/87 Swift tests + 11/11 Python tests + clean release build + disposable-copy live DB smoke receipt (`TESTS-RESULTS/2026-12-10+GH-3/smoke-receipt.md`). | Run Final Codex Relay QA (Pass 2), open PR, run Fable 5.2 3rd QA pass, merge into `main`, retire task clone, and recompile `/Applications/Text Replacement Studio.app`. |
 
 ## Task Rating (PRS — 2026-12-10)
 
@@ -178,4 +178,7 @@ non_goals:
 
 ## Lessons Learned
 
-*(To be populated after implementation and QA.)*
+- **Provenance separation matters more than single high-water marks:** Treating CloudKit `RecordMtime` and fallback local `ZTIMESTAMP` as a single watermark lets a local fallback date poison later CloudKit change detection on the NULL-blob → CloudKit transition. Tracking `lastCloudKitUpdatedAt` and `lastLocalUpdatedAt` independently eliminated the entire class of clock-contamination bugs with minimal extra code.
+- **Keep exporter and writer duplicate-row selection aligned:** Changing `native_to_json.py` to pick the newest row for divergent-phrase duplicates would silently break `json_to_apple_sqlite.py`'s no-op Apply preservation. Keeping first-row content selection with deterministic `Z_PK` tie-breaking and merging timestamps only across identical-phrase duplicates solved 3/3 live DB duplicates with zero writer divergence.
+- **Clear transient import provenance after consumption:** Clearing `sourceTimestamps = nil` inside `ReplacementTimestampStore.reconcile` (in addition to `StudioModel.touch`) guarantees stale import metadata can never leak back into a subsequent Apply reconcile.
+- **Verify against a real DB before trusting assumptions:** Inspecting `ZREMOTERECORDINFO` directly disproved both GH-1's assumption ("Apple's DB has no creation date") and the tempting `max(RecordMtime, ZTIMESTAMP)` heuristic (which would have falsely flagged 247/248 rows as modified today).

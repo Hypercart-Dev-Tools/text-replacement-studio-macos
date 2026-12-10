@@ -29,9 +29,7 @@ final class StudioModel {
     /// How the middle list is ordered — default preserves import/insertion order.
     var sortOrder: ReplacementSortOrder = .manual
 
-    /// Survives `createdAt` / `updatedAt` across launches. The import JSON has no timestamp
-    /// fields, so without this every launch would re-stamp the library and "Recently Changed"
-    /// would always read zero.
+    /// Reconciles synced DB timestamps with local edits awaiting CloudKit upload across launches.
     private let timestamps = ReplacementTimestampStore()
     /// Debounce handle for the sidecar write — typing in the phrase editor fires per keystroke.
     private var timestampSaveTask: Task<Void, Never>?
@@ -90,14 +88,18 @@ final class StudioModel {
             }
             if write {
                 lastAppliedAt = Date()
+                // Cancel any pending debounced `record()` so it cannot fire after Apply and
+                // overwrite the reconciled Apply timestamps or stale pre-delete rows.
+                timestampSaveTask?.cancel()
+                timestampSaveTask = nil
                 // The staged rows are gone from the database now, so drop them from the library
                 // too. This is the one moment rows really leave the array (GH-2 gotchas 4, 11).
                 let survivors = items.filter { !$0.isPendingDeletion }
-                replacements = survivors
-                importedBaseline = survivors      // edits are now the on-disk truth
-                // Re-baseline the sidecar's fingerprints against what we just wrote, so a later
-                // launch doesn't read our own apply as an edit made outside the app.
-                await timestamps.reconcile(survivors)
+                // Re-baseline the sidecar's fingerprints against what we just wrote, and adopt
+                // the reconciled timestamps so UI state and persisted sidecar stay identical.
+                let stamped = await timestamps.reconcile(survivors)
+                replacements = stamped
+                importedBaseline = stamped      // edits are now the on-disk truth
                 showToast(.init(text: "Applied to macOS — quit & reopen apps to see changes",
                                 style: .success))
             }
@@ -179,6 +181,7 @@ final class StudioModel {
     func touch(_ id: Replacement.ID) {
         guard let i = index(of: id) else { return }
         replacements[i].updatedAt = Date()
+        replacements[i].sourceTimestamps = nil
         scheduleTimestampSave()
     }
 
@@ -295,7 +298,9 @@ final class StudioModel {
     /// Rows for the middle list: the active filter narrowed by the search query, sorted by
     /// `sortOrder`. Search matching and shortcut-first ranking are `matchingSearch` — see there.
     func filtered(_ filter: ReplacementFilter, search: String) -> [Replacement] {
-        filteredUnsorted(filter).sorted(order: sortOrder).matchingSearch(search)
+        filteredUnsorted(filter)
+            .sorted(order: sortOrder.effective(for: filter))
+            .matchingSearch(search)
     }
 
     private func filteredUnsorted(_ filter: ReplacementFilter) -> [Replacement] {

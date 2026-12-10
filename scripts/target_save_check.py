@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mock target-save harness for the direct SQLite writer.
+"""Mock target-save harness for the direct SQLite writer and exporter.
 
 `json_to_apple_sqlite.py --apply` mutates Apple's live Core Data store, so it
 can't be tested against the real target. This builds a throwaway DB with the
@@ -8,13 +8,16 @@ subprocess, and asserts the end state — surfacing any error in the scary path.
 
     python3 scripts/target_save_check.py        # exit 0 = all green
 
-ponytail: mocks the columns the writer reads/writes (Z_PK, Z_ENT, ZSHORTCUT,
-ZPHRASE, ZWASDELETED, ...), not a byte-for-byte Core Data replica.
+ponytail: mocks the columns the writer/exporter read/write (Z_PK, Z_ENT, ZSHORTCUT,
+ZPHRASE, ZWASDELETED, ZTIMESTAMP, ZREMOTERECORDINFO, ...), not a byte-for-byte
+Core Data replica.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import plistlib
 import shutil
 import sqlite3
 import subprocess
@@ -24,9 +27,36 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 ENTITY = 4
+APPLE_EPOCH = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
 
 
-def make_mock_db(path: Path, rows: list[tuple[str, str]]) -> None:
+def make_cloudkit_blob(ctime: float | None = None, mtime: float | None = None) -> bytes:
+    """Build an NSKeyedArchiver binary plist matching Apple's CKRecord ZREMOTERECORDINFO shape."""
+    objects: list[object] = ["$null", {"$classname": "NSDate", "$classes": ["NSDate", "NSObject"]}]
+    top: dict[str, object] = {}
+    if ctime is not None:
+        top["RecordCtime"] = plistlib.UID(len(objects))
+        objects.append({"NS.time": float(ctime), "$class": plistlib.UID(1)})
+    if mtime is not None:
+        top["RecordMtime"] = plistlib.UID(len(objects))
+        objects.append({"NS.time": float(mtime), "$class": plistlib.UID(1)})
+    archive = {
+        "$version": 100000,
+        "$archiver": "NSKeyedArchiver",
+        "$top": top,
+        "$objects": objects,
+    }
+    return plistlib.dumps(archive, fmt=plistlib.FMT_BINARY)
+
+
+def make_mock_db(
+    path: Path,
+    rows: list[tuple],
+) -> None:
+    """Create a mock Core Data DB.
+
+    Each row is either `(shortcut, phrase)` or `(shortcut, phrase, ztimestamp, remote_blob)`.
+    """
     conn = sqlite3.connect(path)
     conn.executescript(
         """
@@ -38,12 +68,17 @@ def make_mock_db(path: Path, rows: list[tuple[str, str]]) -> None:
         );
         """
     )
-    for i, (sc, ph) in enumerate(rows, start=1):
+    for i, row in enumerate(rows, start=1):
+        if len(row) == 2:
+            sc, ph = row
+            zts, blob = 0.0, None
+        else:
+            sc, ph, zts, blob = row
         conn.execute(
             "INSERT INTO ZTEXTREPLACEMENTENTRY "
             "(Z_PK,Z_ENT,Z_OPT,ZWASDELETED,ZNEEDSSAVETOCLOUD,ZTIMESTAMP,ZSHORTCUT,ZPHRASE,ZUNIQUENAME,ZREMOTERECORDINFO) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (i, ENTITY, 1, 0, 0, 0.0, sc, ph, f"UUID-{i}", None),
+            (i, ENTITY, 1, 0, 0, zts, sc, ph, f"UUID-{i}", blob),
         )
     conn.execute(
         "INSERT INTO Z_PRIMARYKEY (Z_ENT,Z_NAME,Z_SUPER,Z_MAX) VALUES (?,?,?,?)",
@@ -61,6 +96,17 @@ def active(path: Path) -> dict[str, str]:
                 "SELECT ZSHORTCUT, ZPHRASE FROM ZTEXTREPLACEMENTENTRY WHERE COALESCE(ZWASDELETED,0)=0"
             ).fetchall()
         )
+    finally:
+        conn.close()
+
+
+def active_timestamps(path: Path) -> list[tuple[int, str, float | None]]:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(
+            "SELECT Z_PK, ZSHORTCUT, ZTIMESTAMP FROM ZTEXTREPLACEMENTENTRY "
+            "WHERE COALESCE(ZWASDELETED,0)=0 ORDER BY Z_PK"
+        ).fetchall()
     finally:
         conn.close()
 
@@ -250,6 +296,85 @@ def test_export_dedupes_duplicate_shortcuts(tmp: Path) -> None:
     assert "duplicate" in r.stderr.lower(), "no warning emitted for the dropped duplicate"
 
 
+def test_export_reads_cloudkit_timestamps_and_ignores_flattened_ztimestamp(tmp: Path) -> None:
+    db = tmp / "mock.db"
+    # ctime: 2025-01-15T12:00:00.250Z, mtime: 2026-06-01T08:30:00Z, ZTIMESTAMP: 2026-12-10T00:00:00Z (flattened bulk write)
+    ctime = (dt.datetime(2025, 1, 15, 12, 0, 0, 250_000, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    mtime = (dt.datetime(2026, 6, 1, 8, 30, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    flattened_zts = (dt.datetime(2026, 12, 10, 0, 0, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    local_zts = (dt.datetime(2026, 12, 9, 21, 15, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+
+    make_mock_db(db, [
+        ("ck", "synced phrase", flattened_zts, make_cloudkit_blob(ctime=ctime, mtime=mtime)),
+        ("local", "unsynced local", local_zts, None),
+        ("corrupt", "corrupt blob", local_zts, b"not-a-valid-bplist"),
+        ("nodate", "no dates", None, None),
+    ])
+
+    out = tmp / "export.json"
+    r = run("native_to_json.py", "--db", str(db), "-o", str(out))
+    assert r.returncode == 0, r.stderr
+    items = {i["shortcut"]: i for i in json.loads(out.read_text())["items"]}
+
+    assert items["ck"]["created_at"] == "2025-01-15T12:00:00.250Z", items["ck"]
+    assert items["ck"]["updated_at"] == "2026-06-01T08:30:00Z", items["ck"]
+    assert items["ck"]["timestamp_source"] == "cloudkit", items["ck"]
+
+    assert items["local"]["created_at"] is None, items["local"]
+    assert items["local"]["updated_at"] == "2026-12-09T21:15:00Z", items["local"]
+    assert items["local"]["timestamp_source"] == "local", items["local"]
+
+    assert items["corrupt"]["created_at"] is None, items["corrupt"]
+    assert items["corrupt"]["updated_at"] == "2026-12-09T21:15:00Z", items["corrupt"]
+    assert items["corrupt"]["timestamp_source"] == "local", items["corrupt"]
+
+    assert items["nodate"]["created_at"] is None, items["nodate"]
+    assert items["nodate"]["updated_at"] is None, items["nodate"]
+    assert items["nodate"]["timestamp_source"] is None, items["nodate"]
+
+
+def test_export_duplicate_timestamp_merge_and_divergent_noop_apply(tmp: Path) -> None:
+    db = tmp / "mock.db"
+    t1 = (dt.datetime(2025, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    t2 = (dt.datetime(2025, 6, 1, 0, 0, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    t3 = (dt.datetime(2026, 12, 5, 10, 0, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+    t_local = (dt.datetime(2026, 12, 9, 10, 0, 0, tzinfo=dt.timezone.utc) - APPLE_EPOCH).total_seconds()
+
+    make_mock_db(db, [
+        # Identical-phrase duplicate: older first row + newer second row -> merge min(ctime), max(mtime)
+        ("same_ck", "same text", t_local, make_cloudkit_blob(ctime=t2, mtime=t2)),
+        ("same_ck", "same text", t_local, make_cloudkit_blob(ctime=t1, mtime=t3)),
+        # Identical-phrase local + CloudKit duplicate -> CloudKit wins over local
+        ("same_mix", "mix text", t_local, None),
+        ("same_mix", "mix text", t_local, make_cloudkit_blob(ctime=t1, mtime=t2)),
+        # Divergent-phrase duplicate: must keep FIRST row content and NOT merge second row's timestamps
+        ("diff", "first phrase", t1, make_cloudkit_blob(ctime=t1, mtime=t1)),
+        ("diff", "second phrase", t3, make_cloudkit_blob(ctime=t2, mtime=t3)),
+    ])
+
+    out = tmp / "export.json"
+    r = run("native_to_json.py", "--db", str(db), "-o", str(out))
+    assert r.returncode == 0, r.stderr
+    items = {i["shortcut"]: i for i in json.loads(out.read_text())["items"]}
+
+    assert items["same_ck"]["created_at"] == "2025-01-01T00:00:00Z", items["same_ck"]
+    assert items["same_ck"]["updated_at"] == "2026-12-05T10:00:00Z", items["same_ck"]
+    assert items["same_ck"]["timestamp_source"] == "cloudkit", items["same_ck"]
+
+    assert items["same_mix"]["created_at"] == "2025-01-01T00:00:00Z", items["same_mix"]
+    assert items["same_mix"]["updated_at"] == "2025-06-01T00:00:00Z", items["same_mix"]
+    assert items["same_mix"]["timestamp_source"] == "cloudkit", items["same_mix"]
+
+    assert items["diff"]["phrase"] == "first phrase", items["diff"]
+    assert items["diff"]["updated_at"] == "2025-01-01T00:00:00Z", items["diff"]
+
+    # Unchanged Apply of exported JSON must remain a true no-op on divergent duplicates (preserves ZTIMESTAMP).
+    before_ts = active_timestamps(db)
+    r_apply = save(db, out, tmp / "bak", "merge", apply=True)
+    assert r_apply.returncode == 0, r_apply.stderr
+    assert active_timestamps(db) == before_ts, "no-op apply mutated timestamps on duplicate-shortcut DB"
+
+
 def main() -> int:
     tests = [
         test_dry_run_never_mutates,
@@ -261,6 +386,8 @@ def main() -> int:
         test_entity_inferred_from_tombstones_after_replace_all,
         test_pk_respects_z_primarykey_zmax,
         test_export_dedupes_duplicate_shortcuts,
+        test_export_reads_cloudkit_timestamps_and_ignores_flattened_ztimestamp,
+        test_export_duplicate_timestamp_merge_and_divergent_noop_apply,
     ]
     failures = 0
     for t in tests:

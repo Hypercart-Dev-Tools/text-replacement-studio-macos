@@ -1,6 +1,31 @@
 import CryptoKit
 import Foundation
 
+/// Provenance of timestamps read from Apple's Text Replacements database.
+public enum ReplacementTimestampSource: String, Codable, Hashable, Sendable {
+    /// CloudKit `CKRecord` `RecordCtime` / `RecordMtime` from `ZREMOTERECORDINFO` (synced across devices).
+    case cloudKit = "cloudkit"
+    /// Local Core Data `ZTIMESTAMP` fallback when `ZREMOTERECORDINFO` is absent or unparseable.
+    case local = "local"
+}
+
+/// Optional timestamps imported directly from Apple's SQLite store, before sidecar reconciliation.
+public struct ReplacementSourceTimestamps: Codable, Hashable, Sendable {
+    public var createdAt: Date?
+    public var updatedAt: Date?
+    public var source: ReplacementTimestampSource
+
+    public init(
+        createdAt: Date? = nil,
+        updatedAt: Date? = nil,
+        source: ReplacementTimestampSource
+    ) {
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.source = source
+    }
+}
+
 public struct Replacement: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var shortcut: String
@@ -10,6 +35,9 @@ public struct Replacement: Identifiable, Codable, Hashable, Sendable {
     public var notes: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// Raw source timestamps decoded from an import (never part of `contentFingerprint`,
+    /// never written back to canonical JSON, and cleared on local edits).
+    public var sourceTimestamps: ReplacementSourceTimestamps?
 
     /// Staged for removal on the next Apply, but still present in the library.
     ///
@@ -28,6 +56,7 @@ public struct Replacement: Identifiable, Codable, Hashable, Sendable {
         notes: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
+        sourceTimestamps: ReplacementSourceTimestamps? = nil,
         isPendingDeletion: Bool = false
     ) {
         self.id = id
@@ -38,6 +67,7 @@ public struct Replacement: Identifiable, Codable, Hashable, Sendable {
         self.notes = notes
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sourceTimestamps = sourceTimestamps
         self.isPendingDeletion = isPendingDeletion
     }
 }
@@ -103,8 +133,8 @@ public extension Replacement {
     /// Rolling window behind the "Recently Changed" smart filter.
     static let recencyWindow: TimeInterval = 7 * 24 * 60 * 60
 
-    /// Whether this row was added or edited inside the recency window. Only meaningful once
-    /// `ReplacementTimestampStore` has stamped it — the import JSON carries no timestamps.
+    /// Whether this row was added or edited inside the recency window once
+    /// `ReplacementTimestampStore` has reconciled DB/sidecar timestamps.
     func isRecentlyChanged(
         now: Date = Date(),
         window: TimeInterval = Replacement.recencyWindow
