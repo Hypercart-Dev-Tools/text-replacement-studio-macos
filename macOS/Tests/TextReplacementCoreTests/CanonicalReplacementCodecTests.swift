@@ -136,4 +136,36 @@ struct CanonicalReplacementCodecTests {
         #expect(item["updated_at"] == nil)
         #expect(item["timestamp_source"] == nil)
     }
+
+    @Test func decodeHandlesMissingOrUnrecognizedTimestampSourceSafely() throws {
+        let json = """
+        {
+          "items": [
+            {
+              "shortcut": "inferred-ck",
+              "phrase": "Has created_at, no source",
+              "created_at": "2025-01-15T12:00:00Z",
+              "updated_at": "2026-06-01T08:30:00Z"
+            },
+            {
+              "shortcut": "inferred-local",
+              "phrase": "Only updated_at, no source",
+              "updated_at": "2026-12-09T21:15:00Z"
+            },
+            {
+              "shortcut": "unknown-source",
+              "phrase": "Unrecognized source string",
+              "created_at": "2025-01-15T12:00:00Z",
+              "updated_at": "2026-06-01T08:30:00Z",
+              "timestamp_source": "future-v2"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try codec.decode(json)
+        #expect(decoded[0].sourceTimestamps?.source == .cloudKit)
+        #expect(decoded[1].sourceTimestamps?.source == .local)
+        #expect(decoded[2].sourceTimestamps?.source == .local)
+    }
 }

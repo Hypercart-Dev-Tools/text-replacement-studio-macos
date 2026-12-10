@@ -66,9 +66,12 @@ public struct CanonicalReplacementCodec: CanonicalReplacementCoding {
             let updatedAt: Date
 
             if parsedCreated != nil || parsedUpdated != nil {
-                let source = item.timestamp_source
-                    .flatMap(ReplacementTimestampSource.init(rawValue:))
-                    ?? (parsedCreated != nil ? .cloudKit : .local)
+                let source: ReplacementTimestampSource
+                if let rawSource = item.timestamp_source {
+                    source = ReplacementTimestampSource(rawValue: rawSource) ?? .local
+                } else {
+                    source = parsedCreated != nil ? .cloudKit : .local
+                }
                 sourceTimestamps = ReplacementSourceTimestamps(
                     createdAt: parsedCreated,
                     updatedAt: parsedUpdated,

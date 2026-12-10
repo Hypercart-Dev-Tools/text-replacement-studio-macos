@@ -60,11 +60,14 @@ public actor ReplacementTimestampStore {
     /// - When a row carries `sourceTimestamps` from Apple's DB:
     ///   - Unknown shortcuts adopt the DB's real creation/modification dates immediately (even on
     ///     first run, so recent cross-device edits surface right away while older ones stay quiet).
-    ///   - Known unchanged rows upgrade legacy `.distantPast` entries and take `max(local, db)`
-    ///     so unsynced local edits are preserved until CloudKit catches up.
+    ///   - Known unchanged rows upgrade legacy `.distantPast` entries or first-time observations
+    ///     of a provenance (`priorWatermark == nil`) via `max(local, db)`; once a provenance
+    ///     watermark is already recorded, an unchanged row keeps its `entry.updatedAt` (while
+    ///     advancing its watermark) so bulk CloudKit re-uploads cannot flatten Date Modified or
+    ///     falsely flood Recently Changed.
     ///   - Known changed rows adopt `dbUpdated` only when the matching provenance watermark itself
     ///     advanced (`dbUpdated > priorWatermark`); otherwise they conservatively stamp `now` so
-    ///     unsynced local / System Settings edits are never hidden behind a stale CloudKit date.
+    ///     unsynced local / System Settings edits are not hidden behind an unchanged CloudKit date.
     /// - When a row carries no `sourceTimestamps` (legacy JSON or local Apply), existing sidecar
     ///   behavior is preserved and stored provenance watermarks are retained untouched.
     /// Rebuilds the sidecar from scratch, which prunes shortcuts that no longer exist.
@@ -103,23 +106,23 @@ public actor ReplacementTimestampStore {
                     replacement.createdAt = entry.createdAt
                 }
 
+                let priorWatermark: Date?
+                switch sourceKind {
+                case .cloudKit:
+                    priorWatermark = entry.lastCloudKitUpdatedAt
+                case .local:
+                    priorWatermark = entry.lastLocalUpdatedAt
+                case nil:
+                    priorWatermark = nil
+                }
+
                 if entry.fingerprint == fingerprint {
-                    if let dbUpdated {
+                    if let dbUpdated, (entry.updatedAt == .distantPast || priorWatermark == nil) {
                         replacement.updatedAt = max(entry.updatedAt, dbUpdated)
                     } else {
                         replacement.updatedAt = entry.updatedAt
                     }
                 } else {
-                    let priorWatermark: Date?
-                    switch sourceKind {
-                    case .cloudKit:
-                        priorWatermark = entry.lastCloudKitUpdatedAt
-                    case .local:
-                        priorWatermark = entry.lastLocalUpdatedAt
-                    case nil:
-                        priorWatermark = nil
-                    }
-
                     if let dbUpdated, let priorWatermark, dbUpdated > priorWatermark {
                         replacement.updatedAt = dbUpdated
                     } else {

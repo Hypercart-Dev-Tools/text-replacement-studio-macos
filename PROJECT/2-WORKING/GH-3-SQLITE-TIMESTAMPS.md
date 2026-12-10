@@ -25,7 +25,7 @@ non_goals:
 
 | What was just completed | What's next |
 |---|---|
-| Codex Plan QA Round 3 Approved (`fa2b3da`). Implemented Phase 1 end-to-end (`native_to_json.py`, `Replacement.swift`, `CanonicalReplacementCodec.swift`, `ReplacementTimestampStore.swift`, `ReplacementSortOrder.swift`, `StudioModel.swift`), confirmed red control, verified 87/87 Swift tests + 11/11 Python tests + clean release build + disposable-copy live DB smoke receipt (`TESTS-RESULTS/2026-12-10+GH-3/smoke-receipt.md`). | Run Final Codex Relay QA (Pass 2), open PR, run Fable 5.2 3rd QA pass, merge into `main`, retire task clone, and recompile `/Applications/Text Replacement Studio.app`. |
+| Completed Codex Plan QA (Approved), Phase 1 implementation, Codex Final Code QA (Approved), PR #4, and Claude Fable 5.2 3rd QA pass; applied Fable's S1 (freeze unchanged rows once provenance watermark exists so bulk CloudKit re-uploads cannot flatten Date Modified), S2 (non-legacy unchanged-watermark tests), and N1–N5 refinements. | Re-verify full suite (89/89 Swift + 11/11 Python + release build + PDDA), push to PR #4, merge into `main`, retire task clone, and recompile `/Applications/Text Replacement Studio.app`. |
 
 ## Task Rating (PRS — 2026-12-10)
 
@@ -38,11 +38,11 @@ non_goals:
 - **Live DB probe (`~/Library/KeyboardServices/TextReplacements.db`, read-only):**
   - 248 active rows (`COALESCE(ZWASDELETED, 0) = 0`), 0 tombstones.
   - 247/248 rows have a non-null `ZREMOTERECORDINFO` (`NSKeyedArchiver` binary plist wrapping a CloudKit `CKRecord`). Every one of the 247 parses cleanly via Python stdlib `plistlib.loads` with millisecond-precision `RecordCtime` (creation date) and `RecordMtime` (last synced modification date) as Core Data epoch (`2001-01-01T00:00:00Z`) floats (`NS.time`), plus `ModifiedByDevice` spanning 4 devices.
-  - 1/248 row (`~look`) has `ZREMOTERECORDINFO IS NULL` (newly created locally, not yet CloudKit-synced) and carries a valid `ZTIMESTAMP`.
+  - 1/248 row (1 locally created shortcut) has `ZREMOTERECORDINFO IS NULL` (newly created locally, not yet CloudKit-synced) and carries a valid `ZTIMESTAMP`.
   - 247/248 rows share an identical `ZTIMESTAMP` (`2026-12-09 20:26:44 PST`) from a prior bulk write by an older app build, proving `ZTIMESTAMP` cannot blindly override `RecordMtime`.
-  - 3 active shortcuts have CloudKit duplicate records (`~checklist`, `~next`, `~workhorse`), all 3 with **identical phrases** across both rows, where the higher-`Z_PK` row carries the newer iPhone CloudKit timestamp.
+  - 3 active shortcuts have CloudKit duplicate records (3 active duplicate-shortcut pairs), all 3 with **identical phrases** across both rows, where the higher-`Z_PK` row carries the newer iPhone CloudKit timestamp.
 - **Live sidecar probe (`~/Library/Application Support/TextReplacementStudio/timestamps.json`):**
-  - 245 entries; 244 have `createdAt = updatedAt = -63114076800` (`Date.distantPast`), 1 (`~add`) has a local edit timestamp (`2026-12-09 21:01:40 PST`, while its `ZREMOTERECORDINFO.RecordMtime` is still `2026-10-15` awaiting CloudKit upload).
+  - 245 entries; 244 have `createdAt = updatedAt = -63114076800` (`Date.distantPast`), 1 (1 locally edited shortcut) has a local edit timestamp (`2026-12-09 21:01:40 PST`, while its `ZREMOTERECORDINFO.RecordMtime` is still `2026-10-15` awaiting CloudKit upload).
 - **Code seams traced:**
   - `scripts/native_to_json.py:38-69` — exports `ZSHORTCUT, ZPHRASE` only, dedupes first-seen in `ORDER BY ZSHORTCUT COLLATE NOCASE`.
   - `scripts/json_to_apple_sqlite.py:246-252,405-422` — `current_by_shortcut` selects the first active row for a shortcut and `needs_update` compares against that row; exporter content selection must stay aligned with this so no-op Apply never triggers spurious updates.
@@ -159,7 +159,7 @@ non_goals:
 4. Update `ReplacementSortOrder.swift` (`effective(for:)` + tie-breakers) and `StudioModel.swift` (`effective(for:)`, `touch` clears `sourceTimestamps`, `pushToMacOS` cancels `timestampSaveTask` and adopts reconciled rows).
    - *Verify:* `cd macOS && swift test` (full Swift suite, including `AppleDatabaseBridgeE2ETests`) + `cd macOS && swift build -c release --product TextReplacementStudio` + `python3 scripts/target_save_check.py` + `python3 scripts/replacements_common.py` + `python3 scripts/roundtrip_check.py` on an exported temp JSON.
 5. Smoke test on a disposable copy of the live DB (never mutating the live DB):
-   - Main path: export disposable copy of live DB → verify 247 CloudKit rows + 1 local fallback row (`~look`) + identical-phrase duplicate `~checklist` gets newest iPhone timestamp + `CanonicalReplacementCodec` decode + `ReplacementTimestampStore` reconcile.
+   - Main path: export disposable copy of live DB → verify 247 CloudKit rows + 1 local fallback row (1 locally created shortcut) + all 3 identical-phrase duplicates merge to their newest synced timestamp + `CanonicalReplacementCodec` decode + `ReplacementTimestampStore` reconcile.
    - Adjacent path: unchanged no-op Apply preserves all `ZTIMESTAMP`s; local edit Apply + re-import before CloudKit sync preserves Apply time; corrupt/NULL `ZREMOTERECORDINFO` DB degrades cleanly.
    - Commit receipt under `TESTS-RESULTS/2026-12-10+GH-3/`.
 6. Update `CHANGELOG.md` and PDDA docs; run `bash utils/pdda/pdda.sh run`.

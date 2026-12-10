@@ -169,6 +169,7 @@ struct ReplacementTimestampStoreTests {
         #expect(old.createdAt == day(5))
         #expect(old.updatedAt == day(40))
         #expect(!old.isRecentlyChanged(now: now))
+        #expect(stamped.allSatisfy { $0.sourceTimestamps == nil })
     }
 
     @Test func upgradesLegacyDistantPastSidecarAndCatchesUnsyncedSystemSettingsEdit() async {
@@ -280,7 +281,7 @@ struct ReplacementTimestampStoreTests {
         #expect(!step3[0].isRecentlyChanged(now: day(30)))
     }
 
-    @Test func localUnsyncedEditSurvivesRelaunchBeforeCloudKitSyncAndAdvancesOnSync() async {
+    @Test func localUnsyncedEditSurvivesRelaunchAndBulkCloudKitReuploadDoesNotFlattenUnchangedRows() async {
         let (store, url) = makeStore()
         let initial = await store.reconcile([
             Replacement(
@@ -288,7 +289,12 @@ struct ReplacementTimestampStoreTests {
                 phrase: "v1",
                 sourceTimestamps: .init(createdAt: day(1), updatedAt: day(1), source: .cloudKit)
             ),
-        ], now: day(1))
+            Replacement(
+                shortcut: "old",
+                phrase: "untouched",
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(5), source: .cloudKit)
+            ),
+        ], now: day(10))
 
         var edited = initial
         edited[0].phrase = "v2"
@@ -303,18 +309,70 @@ struct ReplacementTimestampStoreTests {
                 phrase: "v2",
                 sourceTimestamps: .init(createdAt: day(1), updatedAt: day(1), source: .cloudKit)
             ),
+            Replacement(
+                shortcut: "old",
+                phrase: "untouched",
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(5), source: .cloudKit)
+            ),
         ], now: day(20))
         #expect(beforeSync[0].updatedAt == day(20))
+        #expect(beforeSync[1].updatedAt == day(5))
 
-        // Later CloudKit sync completes with RecordMtime = day 21.
-        let afterSync = await ReplacementTimestampStore(fileURL: url).reconcile([
+        // Bulk CloudKit re-upload flushes both unchanged rows with RecordMtime = day 30.
+        // Because both rows already have CloudKit watermarks and unchanged content, neither
+        // loses its real edit date or falsely floods Recently Changed.
+        let afterBulkFlush = await ReplacementTimestampStore(fileURL: url).reconcile([
             Replacement(
                 shortcut: "omw",
                 phrase: "v2",
-                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(21), source: .cloudKit)
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(30), source: .cloudKit)
             ),
-        ], now: day(22))
-        #expect(afterSync[0].updatedAt == day(21))
+            Replacement(
+                shortcut: "old",
+                phrase: "untouched",
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(30), source: .cloudKit)
+            ),
+        ], now: day(30))
+        #expect(afterBulkFlush[0].updatedAt == day(20))
+        #expect(afterBulkFlush[1].updatedAt == day(5))
+        #expect(!afterBulkFlush[1].isRecentlyChanged(now: day(30)))
+    }
+
+    @Test func changedContentWithUnadvancedWatermarkStampsNowForBothCloudKitAndLocal() async {
+        let (store, url) = makeStore()
+        // Seed non-legacy rows with existing CloudKit and local watermarks at day 10.
+        _ = await store.reconcile([
+            Replacement(
+                shortcut: "ck-row",
+                phrase: "v1",
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(10), source: .cloudKit)
+            ),
+            Replacement(
+                shortcut: "local-row",
+                phrase: "v1",
+                sourceTimestamps: .init(createdAt: nil, updatedAt: day(10), source: .local)
+            ),
+        ], now: day(10))
+
+        // On day 50, both phrases changed locally (e.g. System Settings) while neither watermark
+        // advanced past day 10 (equal watermark must NOT satisfy `dbUpdated > priorWatermark`).
+        let afterEdit = await ReplacementTimestampStore(fileURL: url).reconcile([
+            Replacement(
+                shortcut: "ck-row",
+                phrase: "v2-system-settings",
+                sourceTimestamps: .init(createdAt: day(1), updatedAt: day(10), source: .cloudKit)
+            ),
+            Replacement(
+                shortcut: "local-row",
+                phrase: "v2-local",
+                sourceTimestamps: .init(createdAt: nil, updatedAt: day(10), source: .local)
+            ),
+        ], now: day(50))
+
+        #expect(afterEdit[0].updatedAt == day(50))
+        #expect(afterEdit[0].isRecentlyChanged(now: day(50)))
+        #expect(afterEdit[1].updatedAt == day(50))
+        #expect(afterEdit[1].isRecentlyChanged(now: day(50)))
     }
 
     @Test func applyBeforeDebounceReturnsApplyTimestampAndPreservesWatermark() async {
@@ -361,7 +419,7 @@ struct ReplacementTimestampStoreTests {
         let (store, url) = makeStore()
         let first = await store.reconcile([
             Replacement(
-                shortcut: "~look",
+                shortcut: "unsynced-row",
                 phrase: "v1",
                 sourceTimestamps: .init(createdAt: nil, updatedAt: day(10), source: .local)
             ),
@@ -371,7 +429,7 @@ struct ReplacementTimestampStoreTests {
 
         let second = await ReplacementTimestampStore(fileURL: url).reconcile([
             Replacement(
-                shortcut: "~look",
+                shortcut: "unsynced-row",
                 phrase: "v2",
                 sourceTimestamps: .init(createdAt: nil, updatedAt: day(15), source: .local)
             ),
