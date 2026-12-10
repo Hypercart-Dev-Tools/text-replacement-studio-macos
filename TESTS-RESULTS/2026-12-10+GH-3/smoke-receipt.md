@@ -12,7 +12,7 @@
 - `python3 scripts/roundtrip_check.py <exported temp json>`: `ok: 245 replacements round-tripped successfully`.
 - `cd macOS && swift test`: **87/87 passed, 0 failures**
   - XCTest: 24/24 (`ReplacementApplyPreflightTests`: 13, `ReplacementFailureExplainerTests`: 11)
-  - Swift Testing: 63/63 across 8 suites (`CanonicalReplacementCodecTests`: 7, `ReplacementTimestampStoreTests`: 15, `ReplacementSortOrderTests`: 4, `AppleDatabaseBridgeE2ETests`: 7, `DeleteTransportTests`, `ReplacementLinterTests`, `ReplacementMergeEngineTests`, `ReplacementSearchRankingTests`, plus `ApplePlistCodecTests`).
+  - Swift Testing: 63/63 across 8 suites (`CanonicalReplacementCodecTests`: 7, `ReplacementTimestampStoreTests`: 15, `ReplacementSortOrderTests`: 4, `AppleDatabaseBridgeE2ETests`: 7, `DeleteTransportTests`, `ReplacementLinterTests`, `ReplacementMergeEngineTests`, `ReplacementSearchRankingTests`) plus the top-level `applePlistCodecRoundTripsItems` test in `ApplePlistCodecTests.swift`.
 - `cd macOS && swift build -c release --product TextReplacementStudio`: clean release build, 0 warnings.
 
 ## Disposable-Copy Live DB Smoke Test (main + adjacent paths)
