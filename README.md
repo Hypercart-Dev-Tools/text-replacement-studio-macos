@@ -30,7 +30,22 @@ python3 scripts/native_to_json.py --output replacements.json
 
 **Verify it worked:** the app launches from `/Applications/Text Replacement Studio.app`
 and lists your current replacements; `replacements.json` contains your exported entries.
-Optionally run the test suite: `cd macOS && swift test`.
+
+## Testing & CI
+
+```sh
+# Run the full local verification suite (Python checks + all Swift tests on a synthetic DB)
+./scripts/run_ci.sh
+
+# Include release build + PDDA hygiene checks (matches GitHub Actions)
+./scripts/run_ci.sh --release --pdda
+
+# Enable local pre-push and post-merge hooks for `main`
+git config core.hooksPath .githooks
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `./scripts/run_ci.sh --release --pdda` on
+`macos-latest` for every push/merge to `main`, pull request targeting `main`, and manual dispatch.
 
 **Troubleshooting:**
 - The app refuses to apply, or an import fails — read the error toast: it names the cause and the

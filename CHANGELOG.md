@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-11
+
+- Added a canonical verification runner (`scripts/run_ci.sh`), GitHub Actions CI workflow (`.github/workflows/ci.yml` on free public-repo `macos-latest`), and opt-in local git hooks (`.githooks/pre-push` and `.githooks/post-merge` via `git config core.hooksPath .githooks`) so the same Python checks, synthetic-DB round-trip/lint, and full Swift test suite (including all `AppleDatabaseBridgeE2ETests`) run automatically on merges and pushes to `main` both remotely and locally.
+
 ## 2026-12-10
 
 - Fixed **Recently Changed**, **Date Modified**, and **Date Created** sorting to read synced CloudKit timestamps directly from macOS's `~/Library/KeyboardServices/TextReplacements.db` (GH-3). Previously, `scripts/native_to_json.py` exported only `ZSHORTCUT` and `ZPHRASE`, leaving the per-Mac `timestamps.json` sidecar stuck at `.distantPast` for pre-existing and cross-device synced shortcuts.
