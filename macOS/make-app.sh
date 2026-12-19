@@ -44,9 +44,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable
 cp "$BIN" "$APP/Contents/MacOS/$EXEC_NAME"
 
-# SwiftPM resource bundles must sit next to the executable so Bundle.module resolves.
+# SwiftPM resource bundles go in Contents/Resources: the generated Bundle.module
+# accessor (Xcode 27 toolchain) searches Bundle.main.resourceURL, not the MacOS dir.
 for b in "$BIN_DIR"/*.bundle; do
-  [ -e "$b" ] && cp -R "$b" "$APP/Contents/MacOS/"
+  [ -e "$b" ] && cp -R "$b" "$APP/Contents/Resources/"
 done
 
 # Icon
@@ -89,7 +90,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # SwiftPM resource bundles ship without an Info.plist, which makes codesign reject
 # them ("bundle format unrecognized"). Give each a minimal one so --deep can seal
 # them. Apple Silicon refuses to launch an unsigned executable, so this matters.
-for b in "$APP/Contents/MacOS/"*.bundle; do
+for b in "$APP/Contents/Resources/"*.bundle; do
   [ -e "$b" ] || continue
   if [ ! -f "$b/Info.plist" ] && [ ! -f "$b/Contents/Info.plist" ]; then
     bn="$(basename "$b" .bundle)"
