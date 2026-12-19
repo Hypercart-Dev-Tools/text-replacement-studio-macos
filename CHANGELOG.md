@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-19
+
+- Fixed a launch crash in the packaged app (#5): with the Xcode 27 toolchain, SwiftPM's generated `Bundle.module` accessor searches only `Contents/Resources` and the `.app` root, but `macOS/make-app.sh` copied the resource bundles into `Contents/MacOS`, so `TextReplacementStudioApp.init()` hit the accessor's `fatalError`. `make-app.sh` now installs the bundles into `Contents/Resources`.
+- CI now smoke-checks the packaged app (GH-6): `scripts/run_ci.sh --release` (run by `.github/workflows/ci.yml`) also runs `make-app.sh --no-install` and fails if any SwiftPM resource bundle is missing from `Contents/Resources` or left in `Contents/MacOS`. Before this, CI never ran `make-app.sh`, so it stayed green while the shipped app crashed. Verified green on the full CI command, red against the pre-#5 `make-app.sh`, and green on a rerun over a stale `dist/` (`TESTS-RESULTS/2026-12-19+GH-6/smoke-receipt.md`).
+
 ## 2026-12-11
 
 - Added a canonical verification runner (`scripts/run_ci.sh`), GitHub Actions CI workflow (`.github/workflows/ci.yml` on free public-repo `macos-latest`), and opt-in local git hooks (`.githooks/pre-push` and `.githooks/post-merge` via `git config core.hooksPath .githooks`) so the same Python checks, synthetic-DB round-trip/lint, and full Swift test suite (including all `AppleDatabaseBridgeE2ETests`) run automatically on merges and pushes to `main` both remotely and locally.

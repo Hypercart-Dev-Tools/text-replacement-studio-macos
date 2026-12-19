@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/run_ci.sh              # Python checks + full Swift test suite (including E2E)
-#   ./scripts/run_ci.sh --release    # Also verify release build of macOS targets
+#   ./scripts/run_ci.sh --release    # Also verify release build + packaged .app bundle layout
 #   ./scripts/run_ci.sh --pdda       # Also run PDDA doc hygiene checks (cached GH state)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,6 +75,37 @@ if [ "$RUN_RELEASE" -eq 1 ]; then
   (
     cd "$ROOT/macOS"
     swift build -c release
+  )
+
+  # The tests above never run the packaged .app. A Bundle.module accessor that can't
+  # find its resource bundle only fails at launch (GH-6), so check the bundle layout
+  # make-app.sh assembles: every SwiftPM resource bundle in Contents/Resources, none
+  # left in Contents/MacOS.
+  echo "==> Package .app (make-app.sh --no-install) and check resource bundle layout"
+  (
+    cd "$ROOT/macOS"
+    ./make-app.sh --no-install
+    APP="dist/Text Replacement Studio.app"
+    BIN_DIR="$(swift build -c release --product TextReplacementStudio --show-bin-path)"
+    checked=0
+    for b in "$BIN_DIR"/*.bundle; do
+      [ -e "$b" ] || continue
+      name="$(basename "$b")"
+      if [ ! -d "$APP/Contents/Resources/$name" ]; then
+        echo "error: $name is missing from $APP/Contents/Resources" >&2
+        exit 1
+      fi
+      if [ -e "$APP/Contents/MacOS/$name" ]; then
+        echo "error: $name is in $APP/Contents/MacOS; Bundle.module won't look there" >&2
+        exit 1
+      fi
+      checked=$((checked + 1))
+    done
+    if [ "$checked" -eq 0 ]; then
+      echo "error: no SwiftPM resource bundles found in $BIN_DIR" >&2
+      exit 1
+    fi
+    echo "    $checked resource bundle(s) in Contents/Resources"
   )
 fi
 
